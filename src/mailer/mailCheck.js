@@ -162,51 +162,65 @@ function bindImapReady () {
                 var f = mailCheck.Imap.fetch(results, {
                   bodies: ''
                 })
+                var pendingParsers = []
 
                 f.on('message', function (msg) {
-                  msg.on('body', function (stream) {
-                    var message = {}
-                    var buffer = ''
-                    stream.on('data', function (chunk) {
-                      buffer += chunk.toString('utf8')
-                    })
+                  var message = {}
+                  var parsedMessage = new Promise(function (resolve) {
+                    msg.on('body', function (stream) {
+                      var buffer = ''
+                      stream.on('data', function (chunk) {
+                        buffer += chunk.toString('utf8')
+                      })
 
-                    stream.once('end', function () {
-                      simpleParser(buffer, function (err, mail) {
-                        if (err) winston.warn(err)
+                      stream.once('end', function () {
+                        simpleParser(buffer, function (err, mail) {
+                          if (err) {
+                            winston.warn(err)
+                            return resolve()
+                          }
 
-                        if (mail.headers.has('from')) {
-                          message.from = mail.headers.get('from').value[0].address
-                        }
+                          if (mail.headers.has('from')) {
+                            message.from = mail.headers.get('from').value[0].address
+                          }
 
-                        if (mail.subject) {
-                          message.subject = mail.subject
-                        } else {
-                          message.subject = message.from
-                        }
+                          if (mail.subject) {
+                            message.subject = mail.subject
+                          } else {
+                            message.subject = message.from
+                          }
 
-                        if (_.isUndefined(mail.textAsHtml)) {
-                          var $ = cheerio.load(mail.html)
-                          var $body = $('body')
-                          message.body = $body.length > 0 ? $body.html() : mail.html
-                        } else {
-                          message.body = mail.textAsHtml
-                        }
+                          if (_.isUndefined(mail.textAsHtml)) {
+                            var $ = cheerio.load(mail.html)
+                            var $body = $('body')
+                            message.body = $body.length > 0 ? $body.html() : mail.html
+                          } else {
+                            message.body = mail.textAsHtml
+                          }
 
-                        mailCheck.messages.push(message)
+                          mailCheck.messages.push(message)
+                          resolve()
+                        })
                       })
                     })
                   })
+
+                  pendingParsers.push(parsedMessage)
                 })
 
                 f.on('end', function () {
-                  mailCheck.Imap.addFlags(results, flag, function () {
-                    mailCheck.Imap.closeBox(true, function () {
-                      mailCheck.Imap.end()
-                      handleMessages(mailCheck.messages, function () {
-                        mailCheck.Imap.destroy()
+                  Promise.all(pendingParsers).then(function () {
+                    mailCheck.Imap.addFlags(results, flag, function () {
+                      mailCheck.Imap.closeBox(true, function () {
+                        mailCheck.Imap.end()
+                        handleMessages(mailCheck.messages, function () {
+                          mailCheck.Imap.destroy()
+                        })
                       })
                     })
+                  }).catch(function (err) {
+                    winston.warn(err)
+                    mailCheck.Imap.end()
                   })
                 })
               }
